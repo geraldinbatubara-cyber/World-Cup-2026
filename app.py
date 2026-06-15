@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import requests
 import streamlit as st
 
 
@@ -19,13 +20,94 @@ st.set_page_config(
 
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"
+SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/fifa.world/scoreboard"
+STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/soccer/fifa.world/standings"
 
 
 @st.cache_data
-def load_data() -> tuple[pd.DataFrame, pd.DataFrame]:
+def load_local_data() -> tuple[pd.DataFrame, pd.DataFrame]:
     matches = pd.read_csv(DATA_DIR / "matches.csv", parse_dates=["date"])
     teams = pd.read_csv(DATA_DIR / "teams.csv")
     return matches, teams
+
+
+def _get_json(url: str, params: dict[str, str | int]) -> dict:
+    response = requests.get(
+        url,
+        params=params,
+        headers={"User-Agent": "World-Cup-2026-Monitor/1.0"},
+        timeout=20,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_espn_matches() -> pd.DataFrame:
+    payload = _get_json(
+        SCOREBOARD_URL,
+        {"dates": "20260611-20260719", "limit": 200},
+    )
+    rows = []
+    for event in payload.get("events", []):
+        competition = event["competitions"][0]
+        competitors = {item["homeAway"]: item for item in competition["competitors"]}
+        home = competitors["home"]
+        away = competitors["away"]
+        state = competition["status"]["type"]["state"]
+        stage = competition.get("altGameNote") or event.get("season", {}).get("slug", "")
+        group = stage.rsplit("Group ", 1)[-1] if "Group " in stage else stage.replace("FIFA World Cup, ", "")
+        rows.append(
+            {
+                "date": pd.to_datetime(event["date"], utc=True),
+                "group": group,
+                "home_team": home["team"]["displayName"],
+                "away_team": away["team"]["displayName"],
+                "home_score": float(home["score"]) if state != "pre" else np.nan,
+                "away_score": float(away["score"]) if state != "pre" else np.nan,
+                "status": {"post": "finished", "in": "live", "pre": "upcoming"}.get(state, "upcoming"),
+                "venue": competition.get("venue", {}).get("fullName", ""),
+            }
+        )
+    if len(rows) != 104:
+        raise ValueError(f"Feed ESPN hanya mengembalikan {len(rows)} dari 104 pertandingan")
+    return pd.DataFrame(rows)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_espn_standings() -> pd.DataFrame:
+    payload = _get_json(STANDINGS_URL, {"season": 2026})
+    rows = []
+    for group in payload.get("children", []):
+        group_name = group["name"].replace("Group ", "")
+        for entry in group.get("standings", {}).get("entries", []):
+            stats = {stat["name"]: stat.get("value", 0) for stat in entry["stats"]}
+            rows.append(
+                {
+                    "group": group_name,
+                    "team": entry["team"]["displayName"],
+                    "played": int(stats.get("gamesPlayed", 0)),
+                    "won": int(stats.get("wins", 0)),
+                    "drawn": int(stats.get("ties", 0)),
+                    "lost": int(stats.get("losses", 0)),
+                    "goal_difference": int(stats.get("pointDifferential", 0)),
+                    "points": int(stats.get("points", 0)),
+                }
+            )
+    if not rows:
+        raise ValueError("Feed klasemen ESPN kosong")
+    return pd.DataFrame(rows)
+
+
+def load_dashboard_data() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, bool, str]:
+    fallback_matches, model_teams = load_local_data()
+    try:
+        return load_espn_matches(), load_espn_standings(), model_teams, True, "ESPN"
+    except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+        fallback_standings = model_teams[
+            ["group", "team", "played", "won", "drawn", "lost", "goal_difference", "points"]
+        ].copy()
+        return fallback_matches, fallback_standings, model_teams, False, str(exc)
 
 
 def calculate_predictions(teams: pd.DataFrame, seed: int) -> pd.DataFrame:
@@ -88,7 +170,7 @@ def inject_styles() -> None:
     )
 
 
-matches, teams = load_data()
+matches, standings, teams, data_is_live, source_message = load_dashboard_data()
 inject_styles()
 
 if "simulation_seed" not in st.session_state:
@@ -106,8 +188,15 @@ with st.sidebar:
     st.divider()
     confederations = ["Semua"] + sorted(teams["confederation"].unique().tolist())
     selected_confederation = st.selectbox("Konfederasi", confederations)
-    selected_group = st.selectbox("Grup", ["Semua"] + sorted(matches["group"].unique().tolist()))
-    st.caption("Versi prototipe · Data demonstrasi")
+    group_options = sorted(standings["group"].dropna().unique().tolist())
+    selected_group = st.selectbox("Grup", ["Semua"] + group_options)
+    if st.button("Perbarui data", width="stretch"):
+        st.cache_data.clear()
+        st.rerun()
+    if data_is_live:
+        st.caption("Data pertandingan: ESPN · cache 1 jam")
+    else:
+        st.caption("Mode fallback: data lokal")
 
 filtered_teams = teams if selected_confederation == "Semua" else teams[teams["confederation"] == selected_confederation]
 filtered_matches = matches.copy()
@@ -141,7 +230,11 @@ if page == "Overview":
     left, right = st.columns([1.55, 1])
     with left:
         st.subheader("Pertandingan terbaru")
-        for _, match in matches.head(5).iterrows():
+        live_matches = matches[matches["status"] == "live"].sort_values("date")
+        latest_results = matches[matches["status"] == "finished"].sort_values("date", ascending=False)
+        next_matches = matches[matches["status"] == "upcoming"].sort_values("date")
+        overview_matches = pd.concat([live_matches, latest_results, next_matches]).head(5)
+        for _, match in overview_matches.iterrows():
             score = "–" if pd.isna(match["home_score"]) else f"{int(match['home_score'])} – {int(match['away_score'])}"
             live_class = " live" if match["status"] == "live" else ""
             st.markdown(
@@ -171,6 +264,7 @@ elif page == "Pertandingan":
     statuses = st.segmented_control("Status", ["Semua", "Live", "Selesai", "Akan datang"], default="Semua")
     status_map = {"Live": "live", "Selesai": "finished", "Akan datang": "upcoming"}
     displayed = filtered_matches if statuses == "Semua" else filtered_matches[filtered_matches["status"] == status_map[statuses]]
+    displayed = displayed.sort_values("date", ascending=statuses == "Selesai")
     for _, match in displayed.iterrows():
         score = "–" if pd.isna(match["home_score"]) else f"{int(match['home_score'])} – {int(match['away_score'])}"
         st.markdown(
@@ -182,8 +276,8 @@ elif page == "Pertandingan":
 
 elif page == "Klasemen":
     st.subheader("Klasemen Fase Grup")
-    selected_table_group = st.selectbox("Tampilkan grup", sorted(teams["group"].unique()))
-    table = teams[teams["group"] == selected_table_group][["team", "played", "won", "drawn", "lost", "goal_difference", "points"]].copy()
+    selected_table_group = st.selectbox("Tampilkan grup", group_options)
+    table = standings[standings["group"] == selected_table_group][["team", "played", "won", "drawn", "lost", "goal_difference", "points"]].copy()
     table.columns = ["Tim", "Main", "M", "S", "K", "SG", "Poin"]
     table = table.sort_values(["Poin", "SG"], ascending=False).reset_index(drop=True)
     table.index += 1
@@ -243,5 +337,8 @@ else:
     st.dataframe(methodology, hide_index=True, width="stretch")
     st.warning("Prediksi bukan kepastian. Gunakan data aktual dan validasi model sebelum dipakai untuk keputusan serius.")
 
-st.markdown("<div class='demo-note'><b>Catatan:</b> Skor, jadwal, klasemen, dan probabilitas dalam prototipe ini adalah data demonstrasi, bukan hasil resmi FIFA World Cup 2026.</div>", unsafe_allow_html=True)
+if data_is_live:
+    st.markdown("<div class='demo-note'><b>Sumber data:</b> Jadwal, skor, status pertandingan, dan klasemen diambil dari feed publik ESPN dengan cache satu jam. Prediksi juara tetap merupakan hasil model ilustratif, bukan prediksi resmi FIFA atau ESPN.</div>", unsafe_allow_html=True)
+else:
+    st.markdown(f"<div class='demo-note'><b>Mode fallback:</b> Feed eksternal tidak tersedia, sehingga dashboard memakai data lokal demonstrasi. Detail: {source_message}</div>", unsafe_allow_html=True)
 st.caption(f"Dashboard diperbarui {datetime.now(timezone.utc).strftime('%d %B %Y · %H:%M UTC')}")

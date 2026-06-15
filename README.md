@@ -14,8 +14,9 @@ Dashboard Streamlit untuk monitoring progres Piala Dunia 2026 dan simulasi predi
 - Prediksi peluang juara dengan simulasi berbobot
 - Visualisasi interaktif menggunakan Plotly
 - Tampilan responsif untuk desktop dan perangkat seluler
+- Pembaruan skor, jadwal, dan klasemen dari feed ESPN dengan cache satu jam
 
-> Data bawaan adalah data demonstrasi dan bukan hasil resmi FIFA.
+Jadwal, skor, status pertandingan, dan klasemen menggunakan feed publik ESPN. Model prediksi tetap bersifat ilustratif dan bukan prediksi resmi FIFA atau ESPN. Jika feed tidak tersedia, aplikasi otomatis memakai data CSV lokal sebagai fallback.
 
 ## Menjalankan aplikasi
 
