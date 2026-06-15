@@ -2,6 +2,10 @@
 
 Dashboard Streamlit untuk monitoring progres Piala Dunia 2026 dan simulasi prediksi pemenang.
 
+## Aplikasi publik
+
+[Buka World Cup 2026 Monitor](https://world-cup-2026-y42yy7kgn7xycvuwh2hvgp.streamlit.app/)
+
 ## Fitur
 
 - Ringkasan progres turnamen dan statistik gol
