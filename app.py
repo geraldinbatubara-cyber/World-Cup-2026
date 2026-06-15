@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+
+
+st.set_page_config(
+    page_title="World Cup 2026 Monitor",
+    page_icon="⚽",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+BASE_DIR = Path(__file__).parent
+DATA_DIR = BASE_DIR / "data"
+
+
+@st.cache_data
+def load_data() -> tuple[pd.DataFrame, pd.DataFrame]:
+    matches = pd.read_csv(DATA_DIR / "matches.csv", parse_dates=["date"])
+    teams = pd.read_csv(DATA_DIR / "teams.csv")
+    return matches, teams
+
+
+def calculate_predictions(teams: pd.DataFrame, seed: int) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    result = teams.copy()
+    result["model_score"] = (
+        result["rating"] * 0.40
+        + result["recent_form"] * 0.25
+        + result["squad_depth"] * 0.20
+        + result["path_advantage"] * 0.15
+        + rng.normal(0, 1.2, len(result))
+    )
+    temperature = 8.5
+    exp_scores = np.exp((result["model_score"] - result["model_score"].max()) / temperature)
+    result["champion_probability"] = exp_scores / exp_scores.sum() * 100
+    return result.sort_values("champion_probability", ascending=False).reset_index(drop=True)
+
+
+def status_label(status: str) -> str:
+    return {"finished": "Selesai", "live": "Live", "upcoming": "Akan datang"}.get(status, status)
+
+
+def inject_styles() -> None:
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap');
+        :root { --navy:#101b31; --lime:#c8f33d; --orange:#ff7247; --paper:#f3f4ef; }
+        .stApp { background: radial-gradient(circle at 80% 0%, #e4efc6 0, transparent 25%), #f3f4ef; }
+        html, body, [class*="css"] { font-family: 'Manrope', sans-serif; color: var(--navy); }
+        [data-testid="stSidebar"] { background: #101b31; }
+        [data-testid="stSidebar"] * { color: #f8f8f3; }
+        [data-testid="stMetric"] { background: rgba(255,255,255,.82); border: 1px solid rgba(16,27,49,.1); padding: 18px; border-radius: 16px; box-shadow: 0 12px 35px rgba(16,27,49,.06); }
+        [data-testid="stMetricLabel"] { text-transform: uppercase; letter-spacing: .08em; font-size: .68rem; }
+        [data-testid="stMetricValue"] { font-weight: 800; letter-spacing: -.04em; }
+        .hero { padding: 26px 0 20px; }
+        .eyebrow { color: var(--orange); font-size:.7rem; letter-spacing:.16em; font-weight:800; }
+        .hero h1 { font-size:clamp(2.6rem,6vw,5.8rem); line-height:.92; letter-spacing:-.075em; margin:.3rem 0 1rem; }
+        .hero h1 span { color:transparent; -webkit-text-stroke:1.5px var(--navy); }
+        .hero p { color:#6e7582; max-width:720px; }
+        .demo-note { border:1px dashed rgba(16,27,49,.2); background:rgba(255,255,255,.45); border-radius:12px; padding:10px 14px; font-size:.76rem; color:#687080; }
+        .match-card { display:grid; grid-template-columns:80px 1fr 80px 1fr 80px; align-items:center; background:rgba(255,255,255,.78); border:1px solid rgba(16,27,49,.09); border-radius:13px; padding:14px 16px; margin:8px 0; }
+        .match-card .status { font-size:.68rem; font-weight:800; text-transform:uppercase; color:#737985; }
+        .match-card .live { color:var(--orange); }
+        .match-card .team { font-size:.86rem; font-weight:700; }
+        .match-card .away { text-align:right; }
+        .match-card .score { text-align:center; font-size:1.25rem; font-weight:800; }
+        .match-card .group { text-align:right; font-size:.68rem; color:#7a808a; }
+        .leader { background:var(--navy); color:white; padding:20px; border-radius:16px; margin-bottom:12px; }
+        .leader small { color:#aab1bd; text-transform:uppercase; letter-spacing:.12em; }
+        .leader strong { display:block; font-size:1.6rem; margin-top:6px; }
+        .leader b { color:var(--lime); }
+        div[data-testid="stDataFrame"] { border:1px solid rgba(16,27,49,.1); border-radius:14px; overflow:hidden; }
+        .stButton > button { border-radius:10px; border:0; background:var(--navy); color:white; font-weight:700; }
+        .stButton > button:hover { background:#273650; color:var(--lime); }
+        @media(max-width:700px){.match-card{grid-template-columns:55px 1fr 55px 1fr}.match-card .group{display:none}.match-card{padding:11px 8px}.match-card .team{font-size:.7rem}}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+matches, teams = load_data()
+inject_styles()
+
+if "simulation_seed" not in st.session_state:
+    st.session_state.simulation_seed = 2026
+
+with st.sidebar:
+    st.title("WC PULSE 2026")
+    st.caption("Tournament Intelligence")
+    st.divider()
+    page = st.radio(
+        "Navigasi",
+        ["Overview", "Pertandingan", "Klasemen", "Prediksi Juara", "Metodologi"],
+        label_visibility="collapsed",
+    )
+    st.divider()
+    confederations = ["Semua"] + sorted(teams["confederation"].unique().tolist())
+    selected_confederation = st.selectbox("Konfederasi", confederations)
+    selected_group = st.selectbox("Grup", ["Semua"] + sorted(matches["group"].unique().tolist()))
+    st.caption("Versi prototipe · Data demonstrasi")
+
+filtered_teams = teams if selected_confederation == "Semua" else teams[teams["confederation"] == selected_confederation]
+filtered_matches = matches.copy()
+if selected_group != "Semua":
+    filtered_matches = filtered_matches[filtered_matches["group"] == selected_group]
+
+predictions = calculate_predictions(filtered_teams, st.session_state.simulation_seed)
+finished = matches[matches["status"] == "finished"]
+goals = int(finished[["home_score", "away_score"]].fillna(0).sum().sum())
+progress = len(finished) / 104
+
+st.markdown(
+    """
+    <div class="hero">
+      <div class="eyebrow">UNITED 2026 · MONITORING & FORECAST</div>
+      <h1>Jalan menuju<br><span>juara dunia.</span></h1>
+      <p>Pantau progres turnamen, hasil pertandingan, klasemen grup, dan perubahan peluang juara dalam satu dashboard.</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+if page == "Overview":
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Progres turnamen", f"{progress:.0%}", f"{len(finished)} / 104 laga")
+    col2.metric("Gol tercipta", goals, f"{goals / max(len(finished), 1):.2f} per laga")
+    col3.metric("Tim peserta", 48, "3 negara tuan rumah")
+    col4.metric("Favorit model", predictions.iloc[0]["team"], f"{predictions.iloc[0]['champion_probability']:.1f}%")
+    st.progress(progress, text="Progres pertandingan selesai")
+
+    left, right = st.columns([1.55, 1])
+    with left:
+        st.subheader("Pertandingan terbaru")
+        for _, match in matches.head(5).iterrows():
+            score = "–" if pd.isna(match["home_score"]) else f"{int(match['home_score'])} – {int(match['away_score'])}"
+            live_class = " live" if match["status"] == "live" else ""
+            st.markdown(
+                f"""<div class="match-card"><div class="status{live_class}">{status_label(match['status'])}</div>
+                <div class="team">{match['home_team']}</div><div class="score">{score}</div>
+                <div class="team away">{match['away_team']}</div><div class="group">Grup {match['group']}</div></div>""",
+                unsafe_allow_html=True,
+            )
+    with right:
+        st.subheader("Top 5 peluang juara")
+        chart_data = predictions.head(5).sort_values("champion_probability")
+        fig = px.bar(
+            chart_data,
+            x="champion_probability",
+            y="team",
+            orientation="h",
+            text=chart_data["champion_probability"].map(lambda value: f"{value:.1f}%"),
+            color="champion_probability",
+            color_continuous_scale=["#9ea6b4", "#c8f33d"],
+        )
+        fig.update_layout(height=350, margin=dict(l=0, r=5, t=5, b=0), coloraxis_showscale=False, xaxis_visible=False, yaxis_title=None, plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
+        fig.update_traces(textposition="outside", marker_line_width=0)
+        st.plotly_chart(fig, width="stretch")
+
+elif page == "Pertandingan":
+    st.subheader("Pusat Pertandingan")
+    statuses = st.segmented_control("Status", ["Semua", "Live", "Selesai", "Akan datang"], default="Semua")
+    status_map = {"Live": "live", "Selesai": "finished", "Akan datang": "upcoming"}
+    displayed = filtered_matches if statuses == "Semua" else filtered_matches[filtered_matches["status"] == status_map[statuses]]
+    for _, match in displayed.iterrows():
+        score = "–" if pd.isna(match["home_score"]) else f"{int(match['home_score'])} – {int(match['away_score'])}"
+        st.markdown(
+            f"""<div class="match-card"><div class="status">{status_label(match['status'])}<br>{match['date'].strftime('%d %b')}</div>
+            <div class="team">{match['home_team']}</div><div class="score">{score}</div>
+            <div class="team away">{match['away_team']}</div><div class="group">Grup {match['group']}</div></div>""",
+            unsafe_allow_html=True,
+        )
+
+elif page == "Klasemen":
+    st.subheader("Klasemen Fase Grup")
+    selected_table_group = st.selectbox("Tampilkan grup", sorted(teams["group"].unique()))
+    table = teams[teams["group"] == selected_table_group][["team", "played", "won", "drawn", "lost", "goal_difference", "points"]].copy()
+    table.columns = ["Tim", "Main", "M", "S", "K", "SG", "Poin"]
+    table = table.sort_values(["Poin", "SG"], ascending=False).reset_index(drop=True)
+    table.index += 1
+    st.dataframe(table, width="stretch")
+    fig = px.scatter(
+        teams,
+        x="rating",
+        y="recent_form",
+        size="squad_depth",
+        color="confederation",
+        hover_name="team",
+        title="Peta kekuatan peserta",
+    )
+    fig.update_layout(plot_bgcolor="rgba(255,255,255,.45)", paper_bgcolor="rgba(0,0,0,0)")
+    st.plotly_chart(fig, width="stretch")
+
+elif page == "Prediksi Juara":
+    leader = predictions.iloc[0]
+    st.markdown(f"<div class='leader'><small>Favorit model saat ini</small><strong>{leader['team']} · <b>{leader['champion_probability']:.1f}%</b></strong></div>", unsafe_allow_html=True)
+    c1, c2 = st.columns([1.5, 1])
+    with c1:
+        fig = go.Figure(go.Bar(
+            x=predictions.head(12)["champion_probability"],
+            y=predictions.head(12)["team"],
+            orientation="h",
+            marker_color=["#c8f33d"] + ["#17243c"] * 11,
+            text=predictions.head(12)["champion_probability"].map(lambda value: f"{value:.1f}%"),
+            textposition="outside",
+        ))
+        fig.update_layout(height=560, yaxis={"autorange": "reversed"}, xaxis_title="Probabilitas juara (%)", yaxis_title=None, plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", margin=dict(l=0, r=20, t=10, b=40))
+        st.plotly_chart(fig, width="stretch")
+    with c2:
+        st.subheader("Kontrol simulasi")
+        st.write("Jalankan ulang model untuk melihat variasi hasil Monte Carlo sederhana.")
+        if st.button("Jalankan simulasi baru", width="stretch"):
+            st.session_state.simulation_seed += 1
+            st.rerun()
+        st.dataframe(
+            predictions.head(10)[["team", "rating", "recent_form", "champion_probability"]].rename(columns={"team": "Tim", "rating": "Rating", "recent_form": "Form", "champion_probability": "Peluang (%)"}),
+            hide_index=True,
+            width="stretch",
+            column_config={"Peluang (%)": st.column_config.NumberColumn(format="%.2f%%")},
+        )
+        st.caption(f"Seed simulasi: {st.session_state.simulation_seed}")
+
+else:
+    st.subheader("Metodologi Prediksi")
+    st.write("Model prototipe ini menghasilkan skor kekuatan komposit, lalu mengubahnya menjadi distribusi probabilitas dengan fungsi softmax.")
+    methodology = pd.DataFrame({
+        "Faktor": ["Rating tim", "Performa terkini", "Kedalaman skuad", "Keuntungan jalur"],
+        "Bobot": [40, 25, 20, 15],
+        "Penjelasan": ["Kekuatan dasar tim", "Form lima pertandingan", "Kualitas pemain pelapis", "Kesulitan proyeksi lawan"],
+    })
+    fig = px.pie(methodology, values="Bobot", names="Faktor", hole=.58, color_discrete_sequence=["#101b31", "#ff7247", "#c8f33d", "#8b95a7"])
+    fig.update_layout(height=400, paper_bgcolor="rgba(0,0,0,0)")
+    st.plotly_chart(fig, width="stretch")
+    st.dataframe(methodology, hide_index=True, width="stretch")
+    st.warning("Prediksi bukan kepastian. Gunakan data aktual dan validasi model sebelum dipakai untuk keputusan serius.")
+
+st.markdown("<div class='demo-note'><b>Catatan:</b> Skor, jadwal, klasemen, dan probabilitas dalam prototipe ini adalah data demonstrasi, bukan hasil resmi FIFA World Cup 2026.</div>", unsafe_allow_html=True)
+st.caption(f"Dashboard diperbarui {datetime.now(timezone.utc).strftime('%d %B %Y · %H:%M UTC')}")
