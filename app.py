@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,70 @@ BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"
 SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/fifa.world/scoreboard"
 STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/soccer/fifa.world/standings"
+TEAM_RATINGS = {
+    "Argentina": 93,
+    "France": 94,
+    "Brazil": 93,
+    "Spain": 92,
+    "England": 91,
+    "Portugal": 89,
+    "Germany": 88,
+    "Netherlands": 87,
+    "Belgium": 86,
+    "Uruguay": 86,
+    "Colombia": 85,
+    "Croatia": 85,
+    "Morocco": 84,
+    "Switzerland": 83,
+    "Japan": 83,
+    "Senegal": 82,
+    "Mexico": 82,
+    "United States": 82,
+    "South Korea": 81,
+    "Ecuador": 80,
+    "Austria": 80,
+    "Türkiye": 80,
+    "Norway": 79,
+    "Canada": 79,
+    "Australia": 79,
+    "Iran": 78,
+    "Ghana": 78,
+    "Ivory Coast": 78,
+    "Scotland": 78,
+    "Czechia": 77,
+    "Paraguay": 77,
+    "Saudi Arabia": 76,
+    "Tunisia": 76,
+    "Algeria": 76,
+    "Egypt": 76,
+    "South Africa": 75,
+    "Panama": 75,
+    "Qatar": 75,
+    "Bosnia-Herzegovina": 75,
+    "Iraq": 74,
+    "Uzbekistan": 74,
+    "Congo DR": 74,
+    "New Zealand": 73,
+    "Jordan": 72,
+    "Cape Verde": 72,
+    "Haiti": 71,
+    "Curaçao": 71,
+    "Sweden": 84,
+    "Prancis": 94,
+    "Brasil": 93,
+    "Spanyol": 92,
+    "Inggris": 91,
+    "Jerman": 88,
+    "Belanda": 87,
+    "Maroko": 84,
+    "Jepang": 83,
+    "Meksiko": 82,
+    "Kanada": 79,
+    "Swiss": 83,
+    "Korea Selatan": 81,
+    "Kolombia": 85,
+    "Ekuador": 80,
+}
 
 
 @st.cache_data
@@ -126,6 +191,80 @@ def calculate_predictions(teams: pd.DataFrame, seed: int) -> pd.DataFrame:
     return result.sort_values("champion_probability", ascending=False).reset_index(drop=True)
 
 
+def _stable_seed(*parts: object) -> int:
+    digest = sha256("|".join(str(part) for part in parts).encode("utf-8")).hexdigest()
+    return int(digest[:8], 16)
+
+
+def _outcome(home_score: float, away_score: float) -> str:
+    if home_score > away_score:
+        return "Home"
+    if home_score < away_score:
+        return "Away"
+    return "Draw"
+
+
+def _prediction_ready(home_team: str, away_team: str) -> bool:
+    placeholder_words = ("Winner", "Runner-up", "Semifinal", "Quarterfinal", "Round")
+    return not any(word in f"{home_team} {away_team}" for word in placeholder_words)
+
+
+def calculate_score_predictions(matches: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for _, match in matches.iterrows():
+        ready = _prediction_ready(match["home_team"], match["away_team"])
+        if ready:
+            home_rating = TEAM_RATINGS.get(match["home_team"], 76)
+            away_rating = TEAM_RATINGS.get(match["away_team"], 76)
+            rating_gap = home_rating - away_rating
+            rng = np.random.default_rng(_stable_seed(match["date"], match["home_team"], match["away_team"]))
+            home_xg = np.clip(1.25 + rating_gap / 45 + rng.normal(0, 0.18), 0.15, 3.6)
+            away_xg = np.clip(1.15 - rating_gap / 50 + rng.normal(0, 0.18), 0.15, 3.4)
+            predicted_home = int(np.clip(round(home_xg), 0, 5))
+            predicted_away = int(np.clip(round(away_xg), 0, 5))
+            predicted_score = f"{predicted_home} - {predicted_away}"
+        else:
+            predicted_home = np.nan
+            predicted_away = np.nan
+            predicted_score = "Menunggu tim"
+
+        finished = match["status"] == "finished" and pd.notna(match["home_score"]) and pd.notna(match["away_score"])
+        actual_score = (
+            f"{int(match['home_score'])} - {int(match['away_score'])}"
+            if finished
+            else "-"
+        )
+        exact_score = (
+            bool(finished and ready and predicted_home == int(match["home_score"]) and predicted_away == int(match["away_score"]))
+            if ready
+            else False
+        )
+        outcome_match = (
+            bool(finished and ready and _outcome(predicted_home, predicted_away) == _outcome(match["home_score"], match["away_score"]))
+            if ready
+            else False
+        )
+        goal_error = (
+            abs(predicted_home - int(match["home_score"])) + abs(predicted_away - int(match["away_score"]))
+            if finished and ready
+            else np.nan
+        )
+        rows.append(
+            {
+                **match.to_dict(),
+                "predicted_home_score": predicted_home,
+                "predicted_away_score": predicted_away,
+                "predicted_score": predicted_score,
+                "actual_score": actual_score,
+                "exact_score": exact_score,
+                "outcome_match": outcome_match,
+                "goal_error": goal_error,
+                "prediction_status": "Siap dibandingkan" if finished and ready else ("Prediksi tersedia" if ready else "Menunggu peserta"),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def status_label(status: str) -> str:
     return {"finished": "Selesai", "live": "Live", "upcoming": "Akan datang"}.get(status, status)
 
@@ -182,7 +321,7 @@ with st.sidebar:
     st.divider()
     page = st.radio(
         "Navigasi",
-        ["Overview", "Pertandingan", "Klasemen", "Prediksi Juara", "Metodologi"],
+        ["Overview", "Pertandingan", "Klasemen", "Prediksi Skor", "Prediksi Juara", "Metodologi"],
         label_visibility="collapsed",
     )
     st.divider()
@@ -204,6 +343,14 @@ if selected_group != "Semua":
     filtered_matches = filtered_matches[filtered_matches["group"] == selected_group]
 
 predictions = calculate_predictions(filtered_teams, st.session_state.simulation_seed)
+score_predictions = calculate_score_predictions(matches)
+filtered_score_predictions = score_predictions.copy()
+if selected_group != "Semua":
+    filtered_score_predictions = filtered_score_predictions[filtered_score_predictions["group"] == selected_group]
+finished_predictions = score_predictions[
+    (score_predictions["status"] == "finished")
+    & score_predictions["goal_error"].notna()
+]
 finished = matches[matches["status"] == "finished"]
 goals = int(finished[["home_score", "away_score"]].fillna(0).sum().sum())
 progress = len(finished) / 104
@@ -220,11 +367,13 @@ st.markdown(
 )
 
 if page == "Overview":
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric("Progres turnamen", f"{progress:.0%}", f"{len(finished)} / 104 laga")
     col2.metric("Gol tercipta", goals, f"{goals / max(len(finished), 1):.2f} per laga")
     col3.metric("Tim peserta", 48, "3 negara tuan rumah")
-    col4.metric("Favorit model", predictions.iloc[0]["team"], f"{predictions.iloc[0]['champion_probability']:.1f}%")
+    outcome_rate = finished_predictions["outcome_match"].mean() if not finished_predictions.empty else 0
+    col4.metric("Akurasi outcome", f"{outcome_rate:.0%}", f"{len(finished_predictions)} laga dinilai")
+    col5.metric("Favorit model", predictions.iloc[0]["team"], f"{predictions.iloc[0]['champion_probability']:.1f}%")
     st.progress(progress, text="Progres pertandingan selesai")
 
     left, right = st.columns([1.55, 1])
@@ -294,6 +443,101 @@ elif page == "Klasemen":
     fig.update_layout(plot_bgcolor="rgba(255,255,255,.45)", paper_bgcolor="rgba(0,0,0,0)")
     st.plotly_chart(fig, width="stretch")
 
+elif page == "Prediksi Skor":
+    st.subheader("Prediksi Skor & Evaluasi")
+    st.write(
+        "Prediksi skor dibuat deterministik dari rating kekuatan tim dan metadata fixture. "
+        "Begitu ESPN menandai laga selesai, dashboard membandingkan prediksi dengan skor aktual."
+    )
+    evaluated = filtered_score_predictions[
+        (filtered_score_predictions["status"] == "finished")
+        & filtered_score_predictions["goal_error"].notna()
+    ]
+    exact_rate = evaluated["exact_score"].mean() if not evaluated.empty else 0
+    outcome_rate = evaluated["outcome_match"].mean() if not evaluated.empty else 0
+    avg_error = evaluated["goal_error"].mean() if not evaluated.empty else 0
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Laga dievaluasi", len(evaluated), "skor aktual tersedia")
+    m2.metric("Tepat skor", f"{exact_rate:.0%}", f"{int(evaluated['exact_score'].sum()) if not evaluated.empty else 0} laga")
+    m3.metric("Tepat outcome", f"{outcome_rate:.0%}", f"{int(evaluated['outcome_match'].sum()) if not evaluated.empty else 0} laga")
+    m4.metric("Rata-rata error gol", f"{avg_error:.2f}", "total selisih gol")
+
+    prediction_status = st.segmented_control(
+        "Tampilan",
+        ["Semua", "Belum main", "Selesai", "Outcome tepat", "Skor tepat"],
+        default="Semua",
+    )
+    table_source = filtered_score_predictions.copy()
+    if prediction_status == "Belum main":
+        table_source = table_source[table_source["status"] == "upcoming"]
+    elif prediction_status == "Selesai":
+        table_source = table_source[table_source["status"] == "finished"]
+    elif prediction_status == "Outcome tepat":
+        table_source = table_source[table_source["outcome_match"]]
+    elif prediction_status == "Skor tepat":
+        table_source = table_source[table_source["exact_score"]]
+
+    display_table = table_source.sort_values("date").copy()
+    display_table["Tanggal"] = display_table["date"].dt.strftime("%d %b %H:%M UTC")
+    display_table["Pertandingan"] = display_table["home_team"] + " vs " + display_table["away_team"]
+    display_table["Status"] = display_table["status"].map(status_label)
+    display_table["Evaluasi"] = np.select(
+        [
+            display_table["exact_score"],
+            display_table["outcome_match"],
+            (display_table["status"] == "finished") & display_table["goal_error"].notna(),
+        ],
+        ["Tepat skor", "Tepat outcome", "Meleset"],
+        default="Menunggu hasil",
+    )
+    st.dataframe(
+        display_table[
+            [
+                "Tanggal",
+                "group",
+                "Pertandingan",
+                "predicted_score",
+                "actual_score",
+                "Status",
+                "Evaluasi",
+                "goal_error",
+            ]
+        ].rename(
+            columns={
+                "group": "Grup/Fase",
+                "predicted_score": "Prediksi",
+                "actual_score": "Aktual",
+                "goal_error": "Error Gol",
+            }
+        ),
+        hide_index=True,
+        width="stretch",
+        column_config={"Error Gol": st.column_config.NumberColumn(format="%.0f")},
+    )
+
+    if not evaluated.empty:
+        summary = pd.DataFrame(
+            {
+                "Kategori": ["Tepat skor", "Tepat outcome saja", "Meleset outcome"],
+                "Jumlah": [
+                    int(evaluated["exact_score"].sum()),
+                    int((evaluated["outcome_match"] & ~evaluated["exact_score"]).sum()),
+                    int((~evaluated["outcome_match"]).sum()),
+                ],
+            }
+        )
+        fig = px.pie(
+            summary,
+            values="Jumlah",
+            names="Kategori",
+            hole=0.52,
+            color_discrete_sequence=["#c8f33d", "#101b31", "#ff7247"],
+        )
+        fig.update_layout(height=360, paper_bgcolor="rgba(0,0,0,0)")
+        st.plotly_chart(fig, width="stretch")
+    st.info("Catatan: model skor memakai rating statis agar prediksi tetap dapat dibandingkan secara konsisten setelah laga selesai.")
+
 elif page == "Prediksi Juara":
     leader = predictions.iloc[0]
     st.markdown(f"<div class='leader'><small>Favorit model saat ini</small><strong>{leader['team']} · <b>{leader['champion_probability']:.1f}%</b></strong></div>", unsafe_allow_html=True)
@@ -338,7 +582,7 @@ else:
     st.warning("Prediksi bukan kepastian. Gunakan data aktual dan validasi model sebelum dipakai untuk keputusan serius.")
 
 if data_is_live:
-    st.markdown("<div class='demo-note'><b>Sumber data:</b> Jadwal, skor, status pertandingan, dan klasemen diambil dari feed publik ESPN dengan cache satu jam. Prediksi juara tetap merupakan hasil model ilustratif, bukan prediksi resmi FIFA atau ESPN.</div>", unsafe_allow_html=True)
+    st.markdown("<div class='demo-note'><b>Sumber data:</b> Jadwal, skor, status pertandingan, dan klasemen diambil dari feed publik ESPN dengan cache satu jam. Prediksi skor dan prediksi juara tetap merupakan hasil model ilustratif, bukan prediksi resmi FIFA atau ESPN.</div>", unsafe_allow_html=True)
 else:
     st.markdown(f"<div class='demo-note'><b>Mode fallback:</b> Feed eksternal tidak tersedia, sehingga dashboard memakai data lokal demonstrasi. Detail: {source_message}</div>", unsafe_allow_html=True)
 st.caption(f"Dashboard diperbarui {datetime.now(timezone.utc).strftime('%d %B %Y · %H:%M UTC')}")
