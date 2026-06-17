@@ -120,7 +120,8 @@ def load_espn_matches() -> pd.DataFrame:
         competitors = {item["homeAway"]: item for item in competition["competitors"]}
         home = competitors["home"]
         away = competitors["away"]
-        state = competition["status"]["type"]["state"]
+        status = competition["status"]
+        state = status["type"]["state"]
         stage = competition.get("altGameNote") or event.get("season", {}).get("slug", "")
         group = stage.rsplit("Group ", 1)[-1] if "Group " in stage else stage.replace("FIFA World Cup, ", "")
         rows.append(
@@ -132,6 +133,9 @@ def load_espn_matches() -> pd.DataFrame:
                 "home_score": float(home["score"]) if state != "pre" else np.nan,
                 "away_score": float(away["score"]) if state != "pre" else np.nan,
                 "status": {"post": "finished", "in": "live", "pre": "upcoming"}.get(state, "upcoming"),
+                "clock": status.get("displayClock", ""),
+                "status_detail": status.get("type", {}).get("detail", ""),
+                "status_short_detail": status.get("type", {}).get("shortDetail", ""),
                 "venue": competition.get("venue", {}).get("fullName", ""),
             }
         )
@@ -270,6 +274,15 @@ def status_label(status: str) -> str:
     return {"finished": "Selesai", "live": "Live", "upcoming": "Akan datang"}.get(status, status)
 
 
+def match_status_text(match: pd.Series, include_date: bool = False) -> str:
+    if match["status"] == "live":
+        clock = str(match.get("clock", "") or match.get("status_short_detail", "") or "").strip()
+        return f"Live · {clock}" if clock else "Live"
+    if include_date and pd.notna(match["date"]):
+        return f"{status_label(match['status'])}<br>{match['date'].strftime('%d %b')}"
+    return status_label(match["status"])
+
+
 def inject_styles() -> None:
     st.markdown(
         """
@@ -396,8 +409,9 @@ if page == "Overview":
         for _, match in overview_matches.iterrows():
             score = "–" if pd.isna(match["home_score"]) else f"{int(match['home_score'])} – {int(match['away_score'])}"
             live_class = " live" if match["status"] == "live" else ""
+            status_text = match_status_text(match)
             st.markdown(
-                f"""<div class="match-card"><div class="status{live_class}">{status_label(match['status'])}</div>
+                f"""<div class="match-card"><div class="status{live_class}">{status_text}</div>
                 <div class="team">{match['home_team']}</div><div class="score">{score}</div>
                 <div class="team away">{match['away_team']}</div><div class="group">Grup {match['group']}</div></div>""",
                 unsafe_allow_html=True,
@@ -426,8 +440,10 @@ elif page == "Pertandingan":
     displayed = displayed.sort_values("date", ascending=statuses == "Selesai")
     for _, match in displayed.iterrows():
         score = "–" if pd.isna(match["home_score"]) else f"{int(match['home_score'])} – {int(match['away_score'])}"
+        live_class = " live" if match["status"] == "live" else ""
+        status_text = match_status_text(match, include_date=True)
         st.markdown(
-            f"""<div class="match-card"><div class="status">{status_label(match['status'])}<br>{match['date'].strftime('%d %b')}</div>
+            f"""<div class="match-card"><div class="status{live_class}">{status_text}</div>
             <div class="team">{match['home_team']}</div><div class="score">{score}</div>
             <div class="team away">{match['away_team']}</div><div class="group">Grup {match['group']}</div></div>""",
             unsafe_allow_html=True,
