@@ -10,6 +10,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 
 st.set_page_config(
@@ -107,7 +108,7 @@ def _get_json(url: str, params: dict[str, str | int]) -> dict:
     return response.json()
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def load_espn_matches() -> pd.DataFrame:
     payload = _get_json(
         SCOREBOARD_URL,
@@ -311,6 +312,7 @@ def inject_styles() -> None:
 
 matches, standings, teams, data_is_live, source_message = load_dashboard_data()
 inject_styles()
+has_live_matches = bool((matches["status"] == "live").any())
 
 if "simulation_seed" not in st.session_state:
     st.session_state.simulation_seed = 2026
@@ -332,10 +334,18 @@ with st.sidebar:
     if st.button("Perbarui data", width="stretch"):
         st.cache_data.clear()
         st.rerun()
-    if data_is_live:
-        st.caption("Data pertandingan: ESPN · cache 1 jam")
+    if data_is_live and has_live_matches:
+        st.caption("Live aktif · skor auto-refresh 60 detik")
+    elif data_is_live:
+        st.caption("Data pertandingan: ESPN · cache skor 60 detik")
     else:
         st.caption("Mode fallback: data lokal")
+
+if data_is_live and has_live_matches:
+    components.html(
+        "<script>setTimeout(() => window.parent.location.reload(), 60000);</script>",
+        height=0,
+    )
 
 filtered_teams = teams if selected_confederation == "Semua" else teams[teams["confederation"] == selected_confederation]
 filtered_matches = matches.copy()
@@ -582,7 +592,8 @@ else:
     st.warning("Prediksi bukan kepastian. Gunakan data aktual dan validasi model sebelum dipakai untuk keputusan serius.")
 
 if data_is_live:
-    st.markdown("<div class='demo-note'><b>Sumber data:</b> Jadwal, skor, status pertandingan, dan klasemen diambil dari feed publik ESPN dengan cache satu jam. Prediksi skor dan prediksi juara tetap merupakan hasil model ilustratif, bukan prediksi resmi FIFA atau ESPN.</div>", unsafe_allow_html=True)
+    refresh_note = "Saat ada laga live, halaman otomatis refresh setiap 60 detik." if has_live_matches else "Skor memiliki cache 60 detik; klasemen tetap cache satu jam."
+    st.markdown(f"<div class='demo-note'><b>Sumber data:</b> Jadwal, skor, status pertandingan, dan klasemen diambil dari feed publik ESPN. {refresh_note} Prediksi skor dan prediksi juara tetap merupakan hasil model ilustratif, bukan prediksi resmi FIFA atau ESPN.</div>", unsafe_allow_html=True)
 else:
     st.markdown(f"<div class='demo-note'><b>Mode fallback:</b> Feed eksternal tidak tersedia, sehingga dashboard memakai data lokal demonstrasi. Detail: {source_message}</div>", unsafe_allow_html=True)
 st.caption(f"Dashboard diperbarui {datetime.now(timezone.utc).strftime('%d %B %Y · %H:%M UTC')}")
